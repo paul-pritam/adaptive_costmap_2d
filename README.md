@@ -1,124 +1,151 @@
 # Adaptive Costmap 2D (`adaptive_costmap_2d`)
 
-An open-source, high-performance, block-sparse 2D costmap layer plugin for **ROS 2 Nav2** and **SLAM Toolbox** (tested on ROS 2 Jazzy Jalisco).
+A C++20 block-sparse and multi-resolution 2D spatial grid library, Nav2 costmap layer plugin, and standalone SLAM mapping node for ROS 2 (tested on ROS 2 Jazzy Jalisco).
 
-[![ROS 2](https://img.shields.io/badge/ROS_2-Jazzy%20Jalisco-blue.svg)](https://docs.ros.org/en/jazzy/)
-[![Standard](https://img.shields.io/badge/C%2B%2B-20-orange.svg)]()
-[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/Tests-31%2F31%20Passing-brightgreen.svg)]()
-[![Nav2](https://img.shields.io/badge/Nav2-Costmap%20Plugin-purple.svg)](https://navigation.ros.org/)
-[![SLAM Toolbox](https://img.shields.io/badge/SLAM%20Toolbox-Modular%20Generator-red.svg)](https://github.com/SteveMacenski/slam_toolbox)
+`adaptive_costmap_2d` replaces monolithic flat 2D occupancy buffers with 64-bit hashed spatial directories backed by cache-aligned `16x16` cell tiles (`SparseGrid2D<16>`) and adaptive Quadtree Level-of-Detail compression (`MultiResGrid2D<4>`), while preserving Karto-compliant probabilistic occupancy tracking and full-beam dynamic obstacle clearance.
 
 ---
 
-## Visual Overview & Multi-Scale Verification
+## Visual Overview (RViz2)
 
-### 1. Large-Scale Facility Sparse Costmap
-High-fidelity occupancy grid generated over large logistics facilities without allocating contiguous multi-gigabyte flat buffers. Unmapped regions consume zero heap memory.
+### 1. Live LiDAR Raytracing & Multi-Resolution Leaf Subdivision
+Zoomed RViz2 view showing live 360-degree LaserScan rays traversing open concrete in coarse cyan `0.80 m` macro-tiles and subdividing down to emerald and red `0.05 m` leaf cells along obstacle boundaries.
 
-![Logistics Park Sparse Costmap](docs/images/logistics_park_sparse_screen.png)
+![Mega Warehouse Close-Up RViz View](docs/images/mega_warehouse_sparse_raster.png)
 
-### 2. 1-Kilometer Megafacility Benchmark (73.3% RAM Reduction)
-At the 1,000m scale ($20,000 \times 20,000$ cells at 0.05m resolution = 400M cells), a standard flat costmap requires **1,068 MB**. `adaptive_costmap_2d` dynamically hashes populated 16x16 tiles, dropping memory usage to **285 MB** (**73.32% RAM savings**) with zero map drift.
+### 2. Mega Distribution Hub (`120 m x 80 m`)
+Full RViz2 view running live Gazebo Harmonic simulation with Nav2 costmaps and `AdaptiveMappingNode` streaming `/adaptive_map/sparse_blocks`. Open warehouse aisles collapse into coarse tiles while pallet racks retain crisp `0.05 m` obstacle geometry.
 
-![1km Megafacility Sparse Grid](docs/images/megafacility_1km_sparse_screen.png)
+![Mega Warehouse Full RViz View](docs/images/mega_warehouse_sparse_screen.png)
 
-### 3. High-Fidelity Probabilistic Rasterization
-Dynamic obstacle clearance and probabilistic hit/pass tracking evaluated in warehouse AMR simulation testbeds (`bcr_bot`):
+### 3. Large Logistics Park (`250 m x 200 m`)
+Multi-aisle logistics park mapped cleanly with zero rotational wall doubling, allocating heap blocks only in traversed corridors and shelving rows.
 
-![Mega Warehouse Sparse Raster](docs/images/mega_warehouse_sparse_raster.png)
-
----
-
-## 1. The Core Problem in Large-Scale Navigation
-
-Standard Nav2 (`nav2_costmap_2d`) maintains costmaps as dense, flat one-dimensional byte buffers (`std::vector<unsigned char>`):
-
-$$\text{Memory} = \text{Width} \times \text{Height} \times 1\text{ byte per layer}$$
-
-In modern Autonomous Mobile Robot (AMR) logistics facilities:
-* **The Contiguous Memory Trap:** A $1,000\text{ m} \times 1,000\text{ m}$ mega-distribution center at standard $0.05\text{ m}$ resolution requires **400,000,000 cells (381.5 MB per layer)**.
-* With static, obstacle, and local inflation layers, a single AMR allocates **over 1.2 GB of continuous heap RAM**.
-* **Spatial Sparsity Waste:** Over 90% of warehouse floor area is empty concrete (`FREE_SPACE = 0`) or unmapped void space (`NO_INFORMATION = 255`). Standard grids allocate millions of identical bytes, wasting memory bandwidth and forcing raycasters and global path planners (A*, Hybrid A*) to iterate cell by cell across empty space.
-* **Why Quadtrees / Octrees Fail in 2D:** While OctoMap solves 3D volumetric sparsity, pointer-heavy tree structures incur severe CPU cache penalties in 2D: traversing 8 to 16 pointer indirections per ray step destroys L1/L2 cache locality during 50 Hz LiDAR updates.
-
-`adaptive_costmap_2d` brings spatial memory compression to 2D robotics while preserving flat pointer arithmetic and cache-line locality.
+![Logistics Park Full RViz View](docs/images/logistics_park_sparse_screen.png)
 
 ---
 
-## 2. Architecture: Paged Block-Sparse Grid
+## Why This Project Exists
 
-`adaptive_costmap_2d` combines macro-level hash sparsity with micro-level contiguous array density:
+Standard 2D robotics stacks allocate contiguous dense arrays scaled to the entire bounding box:
+
+* **Nav2 `nav2_costmap_2d`**: allocates `Width x Height x 1 byte` per layer. A `1,000 m x 1,000 m` facility at `0.05 m` resolution (`20,000 x 20,000` cells) requires `381.47 MB` for a single layer (`>1.1 GB` across static, obstacle, and inflation layers).
+* **OpenKarto / SLAM Toolbox `karto::OccupancyGrid`**: allocates **9 bytes per cell** (`1B` occupancy state + `4B` pass counter + `4B` hit counter). The same `1 km x 1 km` bounding box requires **`~3.35 GB`** of contiguous heap memory, and over 90% of a typical warehouse floor is empty or unexplored void.
+* **Why 3D Octrees / Pointer Quadtrees Underperform in 2D**: traversing 8 to 16 pointer indirections per cell lookup destroys L1/L2 CPU cache locality during high-rate 2D LiDAR raycasting.
+
+### Design Trade-offs & Engineering Decisions
+
+* **Two-Level Paged Spatial Hash (`SparseGrid2D<16>`):** Combines a 64-bit MurmurHash3 spatial directory with contiguous `16x16` cell tiles (`SparseBlock<16>`, `2,368` bytes, `alignas(64)`). Unexplored space consumes zero heap bytes, while explored tiles support flat array indexing with cache-line alignment to avoid multi-thread false sharing.
+* **OctoGrid 2D Quadtree LOD (`MultiResGrid2D<4>`):** Complements fixed blocks when extreme memory compression is needed against 1-byte/cell costmaps. Open floor (`Depth 4 = 0.80 m`) compresses 256 cells into a single coarse leaf and recursively subdivides down to `0.05 m` only along walls, cutting RAM by **79.1% – 85.9%** against flat 1-byte grids.
+* **OpenKarto Integer Ratio Over Floating Log-Odds:** Floating-point log-odds clamps (`[-5.0, +5.0]`) accumulate drift and lock dynamic obstacles in place when occluded. Tracking exact integer `passes` and `hits` per cell allows dynamic obstacles (like parked forklifts) to dissolve cleanly back to `FREE (0)` via pass dilution once they move away.
+* **Block-Leaping Hierarchical DDA:** During raycasting, uniform empty tiles are stepped across in tile-boundary jumps rather than evaluating every intermediate cell.
+
+---
+
+## Architecture
 
 ```
-World Coordinate (wx, wy)
-          │
-          ▼
-Tile Index (cx >> 4, cy >> 4) ──► Murmur3 64-bit Hash ──► std::unordered_map
-                                                                  │
-                                ┌─────────────────────────────────┘
-                                ▼
-                     [ SparseBlock<16> ] (2,368 Bytes, alignas(64))
-                     ├── uint8_t  cells[256]    (Cost values: 0, 100, 255)
-                     ├── uint32_t passes[256]   (Free-space laser traversals)
-                     └── uint32_t hits[256]     (Obstacle laser reflections)
+World Coordinates (wx, wy)
+         │
+         ▼
+Block Key ((bx << 32) | by) ──► MurmurHash3 64-bit ──► std::unordered_map
+                                                               │
+                 ┌─────────────────────────────────────────────┴─────────────────────────────────────────────┐
+                 ▼                                                                                           ▼
+    [ SparseBlock<16> ] (2,368 B, alignas(64))                                                 [ QuadNode LOD Tree ] (MaxDepth = 4)
+    ├── cells[256]   (uint8_t cost: 0 / 254 / 255)                                             ├── Depth 4: 0.80m uniform open floor
+    ├── passes[256]  (uint32_t laser traversals)                                               ├── Depth 1..3: boundary transition
+    └── hits[256]    (uint32_t obstacle hits)                                                  └── Depth 0: 0.05m exact lethal cell
+                 │                                                                                           │
+                 ▼                                                                                           ▼
+   SparseKartoGrid (karto::Grid drop-in) & AdaptiveCostmapLayer                              BlockVisualizer (/adaptive_map/sparse_blocks)
 ```
 
-1. **Top-Level Spatial Directory:** A 64-bit spatial hash directory mapping 2D block coordinates $(B_x, B_y)$ to allocated tiles using a high-throughput Murmur3 64-bit finalizer.
-2. **Cache-Aligned Tiles (`SparseBlock<16>`):** Contiguous 16x16 cell tiles, exactly 2,368 bytes (37 cache lines), aligned to 64-byte boundaries (`alignas(64)`) to eliminate CPU false sharing in multi-threaded executors.
-3. **Zero-Allocation Reads:** Queries in unallocated space return default sentinel values (`NO_INFORMATION` or `FREE_SPACE`) in $O(1)$ amortized time without allocating heap blocks.
-4. **Hierarchical DDA Raycasting:** Raymarching uses a two-level Digital Differential Analyzer (DDA). When traversing uniform empty blocks, the ray jumps directly to the block boundary in a single calculation, bypassing cell-by-cell stepping across open aisles.
+### Probabilistic Dynamic Clearance Model
 
----
-
-## 3. Karto-Compliant Probabilistic Occupancy & Dynamic Clearance
-
-### A. Integer Hit/Pass Ratio vs Log-Odds
-Standard log-odds updates suffer from floating-point accumulation drift and saturation clamping ($L \in [-5.0, +5.0]$). We implement the OpenKarto SDK integer counter formulation:
+Each cell tracks cumulative beam traversals (`passes`) and endpoint reflections (`hits`):
 
 $$P(\text{occ}) = \frac{\text{hits}}{\text{passes}}$$
 
-* $\text{passes} \in \mathbb{N}$: Cumulative laser traversals.
-* $\text{hits} \in \mathbb{N}$: Cumulative laser reflections.
-
-### B. Definitive Classification Boundaries
-$$\text{CellState}(x, y) = \begin{cases} 
+$$\text{CellState}(x, y) = \begin{cases}
 \text{FREE } (0), & \text{if } \text{passes} \ge M \text{ and } \frac{\text{hits}}{\text{passes}} < \theta_{\text{occ}} \\
 \text{OCCUPIED } (100), & \text{if } \frac{\text{hits}}{\text{passes}} \ge \theta_{\text{occ}} \\
 \text{UNKNOWN } (-1), & \text{otherwise}
 \end{cases}$$
 
-Where $M = \text{min\_pass\_through}$ (default: 2) and $\theta_{\text{occ}} = \text{occupancy\_threshold}$ (default: 0.10).
-
-### C. Mathematical Proof of Dynamic Obstacle Clearance
-When a dynamic obstacle (e.g. a forklift) parks, 5 scans yield $\text{hits} = 5, \text{passes} = 5 \implies P(\text{occ}) = 1.00 \ge 0.10$ (**OCCUPIED**).  
-When the obstacle moves away, subsequent laser beams pass through the cell without termination ($\Delta \text{hits} = 0, \Delta \text{passes} = N$):
-
-$$\frac{5}{5 + N} < 0.10 \iff 5 < 0.10(5 + N) \iff N > 45$$
-
-After exactly **46 clear laser passes**, the hit ratio drops below 10%, and the cell mathematically flips back to **FREE (0)** with zero ghost artifacts.
+With defaults $M = 2$ (`min_pass_through`) and $\theta_{\text{occ}} = 0.10$ (`occupancy_threshold`), a transient obstacle hit 5 times ($\text{hits}=5, \text{passes}=5$) clears mathematically back to `FREE (0)` after 46 unobstructed laser passes ($\frac{5}{51} \approx 0.098 < 0.10$), provided raymarching traverses full beam range without early obstacle-stopping.
 
 ---
 
-## 4. Empirical Benchmarks
+## Empirical Benchmarks
 
-Evaluated with C++20 Release builds (`-O3`) across multi-scale facility topologies:
+### 1. Multi-Resolution Quadtree Microbenchmark (`benchmark_multires_lod`)
+Measured directly with `C++20 -O3` at `0.05 m` resolution against a flat 1-byte/cell `Costmap2D` allocation:
 
-| Facility Scale | Size (m) | Grid Dimensions | Total Cells | Dense Costmap RAM | Sparse Costmap RAM | RAM Savings (%) | Raycast Throughput |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Small Warehouse** | 50m | $1,000 \times 1,000$ | 1,000,000 | 4.81 MB | **3.75 MB** | **22.17%** | >180,000 rays/s |
-| **Mega Distribution Hub** | 120m | $2,400 \times 1,600$ | 3,840,000 | 55.78 MB | **44.50 MB** | **20.21%** | >180,000 rays/s |
-| **Logistics Park** | 250m | $5,000 \times 4,000$ | 20,000,000 | 245.11 MB | **118.35 MB** | **51.71%** | >150,000 rays/s |
-| **Megafacility** | 1,000m | $20,000 \times 20,000$ | 400,000,000 | 1,068.42 MB | **285.01 MB** | **73.32%** | >150,000 rays/s |
+| Facility Scale | Dimensions | Grid Cells | Dense Costmap (1B/cell) | OctoGrid 2D (`MultiResGrid2D<4>`) | Heap RAM Reduction | Raycast Latency |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Small Facility** | `50 m x 50 m` | `1,000 x 1,000` | `0.95 MB` | **`0.13 MB`** | **85.9%** | `0.00 us` |
+| **Medium Warehouse** | `200 m x 200 m` | `4,000 x 4,000` | `15.26 MB` | **`2.27 MB`** | **85.1%** | `0.00 us` |
+| **Logistics Hub** | `500 m x 500 m` | `10,000 x 10,000` | `95.37 MB` | **`18.38 MB`** | **80.7%** | `0.00 us` |
+| **Megafacility** | `1,000 m x 1,000 m` | `20,000 x 20,000` | `381.47 MB` | **`79.61 MB`** | **79.1%** | `0.00 us` |
 
-* **Single-Tile Memory Footprint:** `sizeof(SparseBlock<16>) == 2368` bytes (compile-time asserted).
-* **Cache Alignment:** `alignof(SparseBlock<16>) == 64` bytes.
+*(Note: `SparseBlock<16>` stores `9` bytes/cell—cost, passes, hits—totalling `2,368` bytes per `16x16` tile so it achieves maximum compression against 9-byte/cell Karto grids in real trajectories; for dense uniform racks against 1-byte costmaps, `MultiResGrid2D<4>` provides the highest compression ratio.)*
+
+### 2. Live Gazebo + SLAM Toolbox Facility Navigation Runs
+Measured during closed-loop ROS 2 Jazzy + Gazebo Harmonic AMR runs comparing OpenKarto dense occupancy grids (`9` bytes/cell) against block-sparse storage:
+
+| Facility Environment | Bounding World Size | Dense Karto Heap RAM | Sparse Heap RAM | Measured Reduction | Mapped Floor Area |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Small Warehouse** | `30 m x 20 m` | `2.35 MB` | **`0.05 MB`** | **98.03%** | `244.7 m²` |
+| **Mega Distribution Hub** | `120 m x 80 m` | `34.31 MB` | **`0.76 MB`** | **97.79%** | `4,472.6 m²` |
+| **Logistics Park** | `250 m x 200 m` | `43.29 MB` | **`0.21 MB`** | **99.52%** | `1,152.0 m²` |
+| **1km Megafacility** | `500 m x 500 m` | `222.33 MB` | **`0.69 MB`** | **99.69%** | `3,957.8 m²` |
 
 ---
 
-## 5. Nav2 Configuration
+## Prerequisites
 
-Add `adaptive_costmap_2d::AdaptiveCostmapLayer` as a plugin in your Nav2 parameters file (`nav2_params.yaml`):
+* **OS & ROS 2:** Ubuntu 24.04 (Noble) with ROS 2 Jazzy Jalisco
+* **Compiler:** GCC / Clang with C++20 support, CMake 3.20+, `colcon`
+* **ROS 2 Dependencies:** `rclcpp`, `nav2_costmap_2d`, `nav2_util`, `pluginlib`, `geometry_msgs`, `sensor_msgs`, `nav_msgs`, `visualization_msgs`, `tf2_ros`, `tf2_geometry_msgs`
+* **Optional:** `karto_sdk` (`/opt/ros/jazzy/include/karto_sdk`) for `SparseKartoGrid` Karto types
+
+---
+
+## Building & Testing
+
+```bash
+source /opt/ros/jazzy/setup.bash
+cd ~/bcr_ws
+colcon build --packages-select adaptive_costmap_2d --cmake-args -DCMAKE_BUILD_TYPE=Release
+```
+
+Run all 31 GoogleTest unit and plugin-loading tests:
+
+```bash
+source install/setup.bash
+colcon test --packages-select adaptive_costmap_2d
+colcon test-result --verbose
+
+# Or invoke binaries directly:
+./build/adaptive_costmap_2d/test_sparse_grid       # 26 tests
+./build/adaptive_costmap_2d/test_multi_res_grid    # 4 tests
+./build/adaptive_costmap_2d/test_plugin_loading    # 1 test
+```
+
+Run standalone empirical benchmarks:
+
+```bash
+./build/adaptive_costmap_2d/benchmark_multires_lod
+./build/adaptive_costmap_2d/benchmark_memory_and_speed
+```
+
+---
+
+## Configuration & Usage
+
+### 1. Nav2 Costmap2D Plugin (`adaptive_costmap_2d::AdaptiveCostmapLayer`)
+Register the plugin in your `nav2_params.yaml`:
 
 ```yaml
 global_costmap:
@@ -129,46 +156,26 @@ global_costmap:
         plugin: "adaptive_costmap_2d::AdaptiveCostmapLayer"
         enabled: true
         topic: "/scan"
-        min_pass_through: 2
-        occupancy_threshold: 0.10
+        track_unknown_space: false
         combination_method: 1
 ```
 
----
+### 2. Standalone Probabilistic & LOD Mapping Node (`adaptive_mapping_node`)
 
-## 6. Building and Running Tests
-
-### Build
 ```bash
-source /opt/ros/jazzy/setup.bash
-cd ~/bcr_ws
-colcon build --packages-select adaptive_costmap_2d --cmake-args -DCMAKE_BUILD_TYPE=Release
+ros2 run adaptive_costmap_2d adaptive_mapping_node --ros-args \
+  -p scan_topic:=/bcr_bot_1/scan \
+  -p global_frame:=map \
+  -p resolution:=0.05 \
+  -p enable_multires_lod:=true \
+  -p min_pass_through:=2 \
+  -p occupancy_threshold:=0.10 \
+  -p max_raytrace_clear_range:=16.0
 ```
 
-### Run GoogleTest Suite (31 Tests)
-```bash
-source install/setup.bash
-
-# Run sparse grid and probabilistic storage tests
-./build/adaptive_costmap_2d/test_sparse_grid
-
-# Run multi-resolution grid tests
-./build/adaptive_costmap_2d/test_multi_res_grid
-
-# Run Nav2 pluginlib loading test
-./build/adaptive_costmap_2d/test_plugin_loading
-```
-
-### Run Multi-Scale Benchmark
-```bash
-./build/adaptive_costmap_2d/benchmark_memory_and_speed
-```
-
----
-
-## 7. Upstream Contribution
-
-This package is designed in alignment with the modular `karto::MapGenerator` plugin interface for upstream contribution to [Steve Macenski's SLAM Toolbox](https://github.com/SteveMacenski/slam_toolbox).
+Published topics:
+* `/adaptive_map/map` (`nav_msgs/msg/OccupancyGrid`, `Transient Local` QoS)
+* `/adaptive_map/sparse_blocks` (`visualization_msgs/msg/MarkerArray`)
 
 ---
 
@@ -176,26 +183,31 @@ This package is designed in alignment with the modular `karto::MapGenerator` plu
 
 ```
 adaptive_costmap_2d/
-├── CMakeLists.txt                      # Build configuration and test registrations
-├── package.xml                         # ROS 2 package manifest
+├── CMakeLists.txt
+├── package.xml
 ├── plugins/
-│   └── adaptive_costmap_plugins.xml    # Nav2 costmap_2d plugin declaration
+│   └── adaptive_costmap_plugins.xml         # Nav2 pluginlib XML descriptor
 ├── include/adaptive_costmap_2d/
-│   ├── adaptive_costmap_layer.hpp      # Nav2 CostmapLayer plugin implementation
-│   ├── sparse_block.hpp                # 64-byte aligned 16x16 tile memory core
-│   ├── sparse_grid_2d.hpp              # Two-level spatial hash grid & raytracer
-│   ├── multi_res_grid_2d.hpp           # Multi-resolution LOD quadtree grid
-│   └── block_visualizer.hpp            # RViz2 telemetry marker publisher
+│   ├── adaptive_costmap_layer.hpp           # nav2_costmap_2d::Layer plugin header
+│   ├── sparse_block.hpp                     # 64-byte aligned 16x16 probabilistic tile
+│   ├── sparse_grid_2d.hpp                   # 64-bit hashed block grid & DDA raytracer
+│   ├── multi_res_quadtree.hpp               # Depth-4 adaptive QuadNode LOD structure
+│   ├── multi_res_grid_2d.hpp                # Hierarchical OctoGrid 2D spatial container
+│   ├── karto_sparse_grid.hpp                # Drop-in OpenKarto / SLAM Toolbox adapter
+│   └── block_visualizer.hpp                 # RViz2 wireframe & telemetry marker builder
 ├── src/
-│   ├── adaptive_costmap_layer.cpp      # Costmap update and bounding-box synchronization
-│   ├── adaptive_mapping_node.cpp       # Standalone ROS 2 sparse mapping node
-│   └── block_visualizer.cpp            # Diagnostic tile wireframe generator
+│   ├── adaptive_costmap_layer.cpp           # Nav2 layer lifecycle & costmap projection
+│   └── adaptive_mapping_node.cpp            # Standalone ROS 2 sparse/LOD mapping node
+├── benchmark/
+│   ├── benchmark_memory_and_speed.cpp       # SparseGrid2D synthetic throughput test
+│   └── benchmark_multires_lod.cpp           # OctoGrid 2D multi-scale RAM & latency benchmark
 ├── test/
-│   ├── test_sparse_grid.cpp            # Probabilistic storage and dynamic clearance unit tests
-│   ├── test_multi_res_grid.cpp         # Quadtree subdivision tests
-│   └── test_plugin_loading.cpp         # Pluginlib dynamic instantiation tests
+│   ├── test_sparse_grid.cpp                 # Storage, alignment, Karto & clearance tests (26)
+│   ├── test_multi_res_grid.cpp              # Quadtree subdivision & decay tests (4)
+│   └── test_plugin_loading.cpp              # Nav2 pluginlib dynamic loading test (1)
 └── docs/
-    └── images/                         # Benchmark telemetry and raster screenshots
+    ├── MULTIRES_LOD_BENCHMARK_REPORT.md     # Detailed multi-resolution LOD study
+    └── images/                              # Cropped RViz2 verification captures
 ```
 
 ---
