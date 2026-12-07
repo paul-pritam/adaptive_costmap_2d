@@ -20,12 +20,10 @@
 #include "adaptive_costmap_2d/sparse_block.hpp"
 #include "adaptive_costmap_2d/sparse_grid_2d.hpp"
 #include "adaptive_costmap_2d/block_visualizer.hpp"
-#include "adaptive_costmap_2d/karto_sparse_grid.hpp"
 
 using adaptive_costmap_2d::SparseBlock;
 using adaptive_costmap_2d::SparseGrid2D;
 using adaptive_costmap_2d::BlockVisualizer;
-using adaptive_costmap_2d::SparseKartoGrid;
 
 TEST(SparseBlockTest, DefaultStateAndBitmask)
 {
@@ -284,33 +282,6 @@ TEST(SparseGridTest, SubmapPatchExtraction)
   EXPECT_EQ(patch[1], 200);  // (11, 10)
   EXPECT_EQ(patch[2], 50);   // (10, 11)
   EXPECT_EQ(patch[3], 255);  // (11, 11) default
-}
-
-TEST(SparseKartoGridTest, DropInCompatibilityAndMemorySavings)
-{
-  SparseKartoGrid karto_grid(0.05, -5.0, -5.0);
-
-  // Mark an obstacle and raytrace free space
-  karto_grid.set_state(10, 10, SparseKartoGrid::StateOccupied);
-  karto_grid.set_state(0, 0, SparseKartoGrid::StateFree);
-
-  EXPECT_EQ(karto_grid.get_state(10, 10), SparseKartoGrid::StateOccupied);
-  EXPECT_EQ(karto_grid.get_state(0, 0), SparseKartoGrid::StateFree);
-  EXPECT_EQ(karto_grid.get_state(100, 100), SparseKartoGrid::StateUnknown);
-
-  // Check dense equivalent calculation (9 bytes per cell)
-  const size_t karto_dense = karto_grid.get_karto_dense_equivalent_bytes();
-  const size_t sparse_bytes = karto_grid.get_sparse_memory_bytes();
-  EXPECT_GT(karto_dense, 0UL);
-  EXPECT_GT(sparse_bytes, 0UL);
-
-  // Check ROS OccupancyGrid export
-  nav_msgs::msg::OccupancyGrid ros_map;
-  karto_grid.to_ros_occupancy_grid(ros_map, "map");
-  EXPECT_EQ(ros_map.info.width, 11U);
-  EXPECT_EQ(ros_map.info.height, 11U);
-  EXPECT_EQ(ros_map.data[0], 0);                // Free space
-  EXPECT_EQ(ros_map.data[10 * 11 + 10], 100);  // Occupied obstacle
 }
 
 // ============================================================================

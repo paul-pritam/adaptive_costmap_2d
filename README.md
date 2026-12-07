@@ -58,7 +58,7 @@ Block Key ((bx << 32) | by) ──► MurmurHash3 64-bit ──► std::unordere
     └── hits[256]    (uint32_t obstacle hits)                                                  └── Depth 0: 0.05m exact lethal cell
                  │                                                                                           │
                  ▼                                                                                           ▼
-   SparseKartoGrid (karto::Grid drop-in) & AdaptiveCostmapLayer                              BlockVisualizer (/adaptive_map/sparse_blocks)
+      AdaptiveCostmapLayer (nav2_costmap_2d::Layer)                              BlockVisualizer (/adaptive_map/sparse_blocks)
 ```
 
 ### Probabilistic Dynamic Clearance Model
@@ -108,7 +108,6 @@ Measured during closed-loop ROS 2 Jazzy + Gazebo Harmonic AMR runs comparing Ope
 * **OS & ROS 2:** Ubuntu 24.04 (Noble) with ROS 2 Jazzy Jalisco
 * **Compiler:** GCC / Clang with C++20 support, CMake 3.20+, `colcon`
 * **ROS 2 Dependencies:** `rclcpp`, `nav2_costmap_2d`, `nav2_util`, `pluginlib`, `geometry_msgs`, `sensor_msgs`, `nav_msgs`, `visualization_msgs`, `tf2_ros`, `tf2_geometry_msgs`
-* **Optional:** `karto_sdk` (`/opt/ros/jazzy/include/karto_sdk`) for `SparseKartoGrid` Karto types
 
 ---
 
@@ -120,7 +119,7 @@ cd ~/bcr_ws
 colcon build --packages-select adaptive_costmap_2d --cmake-args -DCMAKE_BUILD_TYPE=Release
 ```
 
-Run all 31 GoogleTest unit and plugin-loading tests:
+Run all 30 GoogleTest unit and plugin-loading tests:
 
 ```bash
 source install/setup.bash
@@ -128,7 +127,7 @@ colcon test --packages-select adaptive_costmap_2d
 colcon test-result --verbose
 
 # Or invoke binaries directly:
-./build/adaptive_costmap_2d/test_sparse_grid       # 26 tests
+./build/adaptive_costmap_2d/test_sparse_grid       # 25 tests
 ./build/adaptive_costmap_2d/test_multi_res_grid    # 4 tests
 ./build/adaptive_costmap_2d/test_plugin_loading    # 1 test
 ```
@@ -193,7 +192,6 @@ adaptive_costmap_2d/
 │   ├── sparse_grid_2d.hpp                   # 64-bit hashed block grid & DDA raytracer
 │   ├── multi_res_quadtree.hpp               # Depth-4 adaptive QuadNode LOD structure
 │   ├── multi_res_grid_2d.hpp                # Hierarchical OctoGrid 2D spatial container
-│   ├── karto_sparse_grid.hpp                # Drop-in OpenKarto / SLAM Toolbox adapter
 │   └── block_visualizer.hpp                 # RViz2 wireframe & telemetry marker builder
 ├── src/
 │   ├── adaptive_costmap_layer.cpp           # Nav2 layer lifecycle & costmap projection
@@ -202,7 +200,7 @@ adaptive_costmap_2d/
 │   ├── benchmark_memory_and_speed.cpp       # SparseGrid2D synthetic throughput test
 │   └── benchmark_multires_lod.cpp           # OctoGrid 2D multi-scale RAM & latency benchmark
 ├── test/
-│   ├── test_sparse_grid.cpp                 # Storage, alignment, Karto & clearance tests (26)
+│   ├── test_sparse_grid.cpp                 # Storage, alignment & clearance tests (25)
 │   ├── test_multi_res_grid.cpp              # Quadtree subdivision & decay tests (4)
 │   └── test_plugin_loading.cpp              # Nav2 pluginlib dynamic loading test (1)
 └── docs/

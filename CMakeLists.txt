@@ -21,10 +21,6 @@ find_package(visualization_msgs REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(tf2_geometry_msgs REQUIRED)
 
-if(EXISTS "/opt/ros/jazzy/include/karto_sdk")
-  include_directories(/opt/ros/jazzy/include/karto_sdk)
-endif()
-
 # Core Shared Library (Nav2 Costmap Layer Plugin)
 add_library(adaptive_costmap_2d_core SHARED
   src/adaptive_costmap_layer.cpp
